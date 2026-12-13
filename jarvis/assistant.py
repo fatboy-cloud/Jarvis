@@ -35,7 +35,8 @@ class Jarvis:
         self.wake = wake_mod.create(cfg)
         log.info("wake word ready (%.1fs)", time.monotonic() - t0)
         self.llm = LLM(cfg)
-        self.skills = Skills(cfg, player=self.player)
+        self.skills = Skills(cfg, player=self.player,
+                             notify=lambda text: self.events.put(("say", text)))
         self.mic = audio.Mic(cfg)
         self.chimes = {
             "listening": sounds.listening(self.tts.rate),

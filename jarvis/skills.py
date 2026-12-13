@@ -5,8 +5,12 @@ These answer instantly and correctly from the home dashboard running on this Pi
 the to-do list. Anything not matched here goes to the local LLM.
 """
 import difflib
+import json
 import logging
 import re
+import threading
+import time
+import urllib.error
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -45,6 +49,20 @@ class Dashboard:
             log.warning("dashboard %s: %s", path, exc)
             return None
 
+    def command(self, path, body, timeout=30):
+        """POST a printer command. Returns None on success, else a short reason it failed."""
+        try:
+            localhttp.send_json(self.url + path, body, timeout=timeout)
+            return None
+        except urllib.error.HTTPError as exc:
+            try:
+                return json.load(exc).get("error") or f"error {exc.code}"
+            except Exception:
+                return f"error {exc.code}"
+        except Exception as exc:
+            log.warning("dashboard POST %s: %s", path, exc)
+            return "the dashboard didn't answer"
+
     def send(self, path, body, method="POST"):
         try:
             return localhttp.send_json(self.url + path, body, method=method)
@@ -66,13 +84,17 @@ def _num(x, digits=0):
 
 
 class Skills:
-    def __init__(self, cfg, player=None):
+    def __init__(self, cfg, player=None, notify=None):
         self.cfg = cfg
+        self.notify = notify          # speak later (e.g. "homing complete"); None = wait instead
+        self.pending = None           # (kind, value, expires) while waiting for "yes" or a material
         self.title = cfg["user"]["title"]
         self.name = cfg["user"].get("name", "")
         self.dash = Dashboard(cfg)
         self.player = player
         self.rules = [
+            # first, so "cancel the print" isn't taken as "cancel" (dismiss)
+            (r".", self.printer_control),
             (r"^(that('s| is| will be) all|never ?mind|nothing|no thanks?|cancel|stop|goodbye|"
              r"good ?night|that's it|go to sleep|dismissed)\b", self.dismiss),
             (r"^(thanks?|thank you|cheers)( jarvis| very much| so much)?$", self.thanks),
@@ -319,6 +341,148 @@ class Skills:
         if not p:
             return Reply("There's no printer connected to the dashboard.")
         return Reply(self.printer_sentence(p), panels=self.printer_panel(p) if p.get("online") else {})
+
+    # ------------------------------------------------------- printer controls
+    # Each one is a POST to the dashboard, which passes it to Moonraker/Klipper.
+    PC_CANCEL = re.compile(r"\b(cancel|stop|abort|kill|end)\b.*\b(print|printing|job)\b")
+    PC_POWER = re.compile(r"\b(turn|switch|power|shut)\b (off|down) (the )?printer\b|"
+                          r"\b(turn|switch|power|shut)\b (the )?printer (off|down)\b")
+    PC_QGL = re.compile(r"\b(quad gantry|gantry|q ?g ?l)\b|\blevel (the )?printer\b")
+    PC_HOME = re.compile(r"\bhome\b.*\b(printer|axes|axis|all|toolhead)\b|\bprinter\b.*\bhome\b")
+    PC_COOL = re.compile(r"\bcool ?down\b|\bcool (it|the printer|the heaters?) down\b|"
+                         r"\b(turn|switch) (off )?(the )?heaters?( off)?\b|\bheaters? off\b")
+    PC_HEAT = re.compile(r"\bpre ?-?heat\b|\b(heat|warm) (up )?(the )?(printer|nozzle|bed)\b|"
+                         r"\b(heat|warm) (it )?up for\b")
+    YES = re.compile(r"^(yes|yeah|yep|yup|confirm(ed)?|do it|go ahead|affirmative|sure|"
+                     r"please do|correct|proceed)\b")
+    NO = re.compile(r"^(no|nope|don't|do not|negative|never ?mind|cancel that|abort|leave it)\b")
+    BUSY = {"home": "Homing", "qgl": "Gantry levelling"}
+    START = {"home": "Homing the printer", "qgl": "Levelling the gantry"}
+
+    def printer_control(self, t):
+        if self.pending:
+            kind, value, expires = self.pending
+            self.pending = None
+            if time.monotonic() < expires:
+                if kind == "confirm":
+                    if self.YES.search(t):
+                        return self._run_action(value)
+                    if self.NO.search(t):
+                        return Reply(pick(f"Very well, {self.title}. I'll leave it be.",
+                                          "Understood. Standing down."))
+                elif kind == "material":
+                    name = self._match_preset(t, value)
+                    if name:
+                        return self._preheat(name)
+                    if self.NO.search(t):
+                        return Reply("Very well.")
+        if self.PC_CANCEL.search(t):
+            return self._confirm("cancel")
+        if self.PC_POWER.search(t):
+            return self._confirm("power_off")
+        if self.PC_COOL.search(t):
+            return self._preheat("__cooldown__")
+        if self.PC_HEAT.search(t):
+            presets = self._presets()
+            if presets is None:
+                return Reply(f"I can't reach the printer, {self.title}.")
+            name = self._match_preset(t, presets)
+            if name:
+                return self._preheat(name)
+            if not presets:
+                return Reply("There are no preheat presets set up.")
+            self.pending = ("material", presets, time.monotonic() + 20)
+            return Reply(f"For which material, {self.title}? I have " + join_list(presets).replace(" and ", " or ") + ".")
+        if self.PC_QGL.search(t):
+            return self._start_action("qgl")
+        if self.PC_HOME.search(t):
+            return self._start_action("home")
+        return None
+
+    def _presets(self):
+        d = self.dash.get("/api/printer/detail")
+        if not d or not d.get("online"):
+            return None
+        return (d.get("controls") or {}).get("presets") or []
+
+    @staticmethod
+    def _match_preset(t, presets):
+        """Find a preset name in speech, allowing letters said one by one ("p l a", "pet g")."""
+        for name in presets:
+            letters = re.sub(r"[^a-z0-9]", "", name.lower())
+            if letters and re.search(r"(?<![a-z0-9])" + " ?".join(map(re.escape, letters)) + r"(?![a-z0-9])", t):
+                return name
+        return None
+
+    def _printer_state(self):
+        """(online, state) from the dashboard, or None if no printer is set up."""
+        p = self.printer_data()
+        return None if not p else (bool(p.get("online")), p.get("state"))
+
+    def _check(self, action):
+        """A spoken reason not to run `action` right now, or None if it's fine."""
+        st = self._printer_state()
+        if st is None:
+            return "There's no printer connected to the dashboard."
+        online, state = st
+        if not online:
+            return f"The printer appears to be offline, {self.title}."
+        printing = state in ("printing", "paused")
+        if action == "cancel" and not printing:
+            return "There's no print running to cancel."
+        if action != "cancel" and printing:
+            return f"Not while a print is running, {self.title}."
+        return None
+
+    def _confirm(self, action):
+        reason = self._check(action)
+        if reason:
+            return Reply(reason)
+        if action == "cancel":
+            job = self._job_name((self.printer_data() or {}).get("filename"))
+            q = f"Cancel {job}? Say yes to confirm."
+        else:
+            q = f"Power off the printer, {self.title}? Say yes to confirm."
+        self.pending = ("confirm", action, time.monotonic() + 20)
+        return Reply(q)
+
+    def _run_action(self, action):
+        reason = self._check(action)
+        if reason:
+            return Reply(reason)
+        err = self.dash.command("/api/printer/action", {"action": action})
+        if err:
+            return Reply(f"That didn't work, {self.title}: {err}.")
+        if action == "cancel":
+            return Reply(pick("Print cancelled.", f"Done, {self.title}. The print is cancelled."))
+        return Reply(pick("Powering down the printer.", f"The printer is shutting down, {self.title}."))
+
+    def _start_action(self, action):
+        """Home and QGL take a while: start them, and say when they finish."""
+        reason = self._check(action)
+        if reason:
+            return Reply(reason)
+        what = self.BUSY[action]
+
+        def work():
+            err = self.dash.command("/api/printer/action", {"action": action}, timeout=620)
+            return f"{what} failed: {err}." if err else f"{what} complete, {self.title}."
+
+        if self.notify is None:          # one-off --ask: just wait for it
+            return Reply(work())
+        threading.Thread(target=lambda: self.notify(work()), daemon=True, name="printer-" + action).start()
+        return Reply(pick(f"{self.START[action]} now, {self.title}.", f"Right away. {self.START[action]}."))
+
+    def _preheat(self, name):
+        reason = self._check("preheat")
+        if reason:
+            return Reply(reason)
+        err = self.dash.command("/api/printer/preheat", {"preset": name})
+        if err:
+            return Reply(f"I couldn't set the heaters, {self.title}: {err}.")
+        if name == "__cooldown__":
+            return Reply(pick("Heaters off. Cooling down.", f"Cooling the printer down, {self.title}."))
+        return Reply(pick(f"Preheating for {name}, {self.title}.", f"Heating up for {name}."))
 
     # ---------------------------------------------------------------- markets
     def market_rows(self):

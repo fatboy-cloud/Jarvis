@@ -105,6 +105,9 @@ After a config change: `sudo systemctl restart jarvis`. Logs: `journalctl -u jar
 * "What's on my list?" / "Add filament to my list" / "Remind me to call the garage"
 * "Mark feed the fish as done"
 * "How's the printer doing?"
+* "Preheat the printer for PLA" (any preset saved in Fluidd; "preheat the printer" asks which) / "Cool down the printer"
+* "Home the printer" / "Level the gantry" (he tells you when it's finished)
+* "Cancel the print" / "Turn off the printer" (he asks you to say yes first)
 * "How are the markets?" / "What's Bitcoin at?"
 * "Brief me" (the full morning rundown, any time)
 * "Louder" / "Volume 6" / "Status report"

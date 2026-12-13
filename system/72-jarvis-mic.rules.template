@@ -1,0 +1,5 @@
+# Written by Jarvis install.sh.
+# Only the "jarvis" account may open the I2S microphone (the capture device).
+# Removing "uaccess" stops the desktop session (browsers, apps) being handed
+# access to it. Playback is untouched.
+SUBSYSTEM=="sound", KERNEL=="pcmC*D*c", ATTRS{id}=="__CARD__", GROUP="jarvis", MODE="0660", TAG-="uaccess"

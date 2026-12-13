@@ -1,0 +1,64 @@
+# Jarvis configuration.
+# Copy this file to config.toml and change what you need; anything you leave
+# out falls back to the values here. Relative paths are relative to the repo.
+
+[user]
+title = "sir"              # how Jarvis addresses you
+name = ""                  # optional first name, used now and then in greetings
+
+[alarm]
+enabled = true
+time = "07:00"             # 24-hour clock
+days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+listen_window_seconds = 30 # after the briefing, listen this long without the wake word
+
+[wake]
+engine = "vosk"            # "vosk" = the single word below, fully offline
+word = "jarvis"
+vosk_model = "models/vosk-model-small-en-us-0.15"
+min_confidence = 0.80      # raise if he wakes up on his own, lower if he ignores you
+# Optional alternative engine: a custom openWakeWord model you trained yourself.
+openwakeword_model = ""    # e.g. "models/jarvis.onnx" with engine = "openwakeword"
+openwakeword_threshold = 0.5
+
+[audio]
+input_device = "default"   # see `python -m jarvis --devices`
+output_device = "default"
+mic_channels = 2           # the I2S card captures stereo
+mic_channel_index = 0      # INMP441 with L/R tied to GND = left channel (0)
+mic_gain = 12.0            # INMP441 is quiet; use --test-mic to tune
+volume = 0.7               # 0.0 - 1.0 (can also be changed by voice)
+speech_threshold_db = 10.0 # how far above background noise counts as speech
+silence_seconds = 0.9      # pause that ends a command
+max_command_seconds = 12
+no_speech_timeout_seconds = 6
+followup_seconds = 8       # after he answers, listen this long for a follow-up
+
+[stt]
+model = "models/faster-whisper-base.en"
+compute_type = "int8"
+threads = 4
+
+[tts]
+voice = "models/piper/en_GB-alan-medium.onnx"
+length_scale = 1.05        # above 1 = slower, more measured delivery
+effects = true             # EQ + light room + doubler for the "AI in the walls" sound
+
+[llm]
+url = "http://127.0.0.1:11434"   # must stay on this machine
+model = "qwen2.5:1.5b"
+temperature = 0.6
+max_tokens = 160
+context_window = 2048
+history_turns = 6
+history_reset_minutes = 10
+disable_thinking = false   # set true if you switch to a "thinking" model such as qwen3
+
+[dashboard]
+url = "http://127.0.0.1:8080"    # the home dashboard on this Pi
+
+[hud]
+host = "127.0.0.1"
+port = 8765
+accent = "#5ad1ff"
+announce_startup = true    # say a short line when the service starts

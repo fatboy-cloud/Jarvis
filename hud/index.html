@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>JARVIS HUD</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --accent: #5ad1ff; --dim: rgba(90, 209, 255, .65); --text: #e8f7ff; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; cursor: none;
+    font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; color: var(--text); }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #stage { position: fixed; inset: 0; opacity: 0; transition: opacity 1.2s ease; }
+  #stage.on { opacity: 1; }
+  .label { font-size: 1.1vh; letter-spacing: .5em; text-transform: uppercase; color: var(--dim); }
+  #status { position: fixed; left: 0; right: 0; top: 68vh; text-align: center; font-size: 1.5vh;
+    letter-spacing: .6em; color: var(--accent); text-transform: uppercase; }
+  #subs { position: fixed; left: 12vw; right: 12vw; bottom: 7vh; text-align: center; }
+  #you { font-size: 1.9vh; color: var(--dim); font-style: italic; min-height: 2.6vh;
+    transition: opacity .6s; }
+  #said { margin-top: 1.4vh; font-size: 2.7vh; line-height: 1.45; color: var(--text);
+    text-shadow: 0 0 1.2vh rgba(90, 209, 255, .35); min-height: 4vh; transition: opacity .4s; }
+  .col { position: fixed; top: 9vh; width: 24vw; display: flex; flex-direction: column; gap: 2.6vh; }
+  #left { left: 4vw; } #right { right: 4vw; text-align: right; }
+  .panel { opacity: 0; transform: translateY(1.5vh); transition: opacity .8s, transform .8s;
+    border-top: 1px solid var(--dim); padding-top: 1.2vh; }
+  .panel.show { opacity: 1; transform: none; }
+  #right .panel { border-top: none; border-bottom: 1px solid var(--dim); padding: 0 0 1.2vh; }
+  .big { font-size: 7vh; font-weight: 200; letter-spacing: .04em; color: var(--text); line-height: 1.1; }
+  .big small { font-size: 2.2vh; letter-spacing: .3em; color: var(--accent); margin-left: .6vw; }
+  .mid { font-size: 2.2vh; margin-top: .6vh; }
+  .sub { font-size: 1.6vh; color: var(--dim); margin-top: .5vh; letter-spacing: .08em; }
+  ul { list-style: none; margin-top: .8vh; }
+  li { font-size: 1.9vh; padding: .45vh 0; }
+  #right li::after { content: " \25C7"; color: var(--accent); }
+  .bar { height: .5vh; background: rgba(90, 209, 255, .15); margin-top: 1vh; }
+  .bar i { display: block; height: 100%; background: var(--accent); box-shadow: 0 0 1vh var(--accent); }
+  .mk { display: flex; justify-content: flex-end; gap: 1.2vw; font-size: 1.8vh; padding: .35vh 0; }
+  .up { color: #7dffb0; } .down { color: #ff7d7d; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="left" class="col">
+    <div id="p-clock" class="panel"><div class="label">Local time</div>
+      <div class="big"><span id="clock-t">--:--</span><small id="clock-ap"></small></div>
+      <div class="mid" id="clock-d"></div></div>
+    <div id="p-weather" class="panel"><div class="label" id="w-place">Atmospherics</div>
+      <div class="big"><span id="w-temp">--</span><small>&deg;</small></div>
+      <div class="mid" id="w-desc"></div><div class="sub" id="w-range"></div></div>
+  </div>
+  <div id="right" class="col">
+    <div id="p-todos" class="panel"><div class="label">Agenda</div><ul id="todos"></ul></div>
+    <div id="p-printer" class="panel"><div class="label">Fabrication</div>
+      <div class="mid" id="pr-job"></div><div class="sub" id="pr-info"></div>
+      <div class="bar"><i id="pr-bar" style="width:0"></i></div></div>
+    <div id="p-markets" class="panel"><div class="label">Markets</div><div id="markets"></div></div>
+  </div>
+  <div id="status"></div>
+  <div id="subs"><div id="you"></div><div id="said"></div></div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const canvas = $("c"), ctx = canvas.getContext("2d");
+const S = { state: "idle", level: 0, smooth: 0, spin: 0, accent: "#5ad1ff", lastActive: 0,
+            bars: new Float32Array(96) };
+const LABELS = { listening: "Listening", thinking: "Processing", speaking: "", alarm: "Good morning",
+                 idle: "" };
+
+function setAccent(hex) {
+  S.accent = hex;
+  const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  document.documentElement.style.setProperty("--accent", hex);
+  document.documentElement.style.setProperty("--dim", `rgba(${r},${g},${b},.65)`);
+  S.rgb = [r, g, b];
+}
+setAccent(S.accent);
+const col = (a) => `rgba(${S.rgb[0]},${S.rgb[1]},${S.rgb[2]},${a})`;
+
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * d; canvas.height = innerHeight * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener("resize", resize); resize();
+
+function arc(r, a0, a1, w, alpha) {
+  ctx.beginPath(); ctx.arc(0, 0, r, a0, a1);
+  ctx.lineWidth = w; ctx.strokeStyle = col(alpha); ctx.stroke();
+}
+
+function draw(t) {
+  const W = innerWidth, H = innerHeight, R = Math.min(W, H) * 0.16;
+  const active = S.state !== "idle";
+  S.smooth += (S.level - S.smooth) * 0.25;
+  const speed = { thinking: 2.6, listening: 0.7, speaking: 0.5, alarm: 0.6 }[S.state] || 0.2;
+  S.spin += 0.004 * speed;
+  ctx.clearRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W / 2, H * 0.42);
+  ctx.shadowColor = col(0.9); ctx.shadowBlur = 12;
+
+  // outer tick ring
+  ctx.save(); ctx.rotate(-S.spin * 0.3);
+  for (let i = 0; i < 120; i++) {
+    const a = (i / 120) * Math.PI * 2, long = i % 10 === 0;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * R * 1.62, Math.sin(a) * R * 1.62);
+    ctx.lineTo(Math.cos(a) * R * (long ? 1.53 : 1.58), Math.sin(a) * R * (long ? 1.53 : 1.58));
+    ctx.lineWidth = long ? 2 : 1; ctx.strokeStyle = col(long ? 0.7 : 0.3); ctx.stroke();
+  }
+  ctx.restore();
+
+  // segmented rotating arcs
+  ctx.save(); ctx.rotate(S.spin);
+  for (let i = 0; i < 3; i++) arc(R * 1.42, i * 2.094, i * 2.094 + 1.5, 3, 0.75);
+  ctx.restore();
+  ctx.save(); ctx.rotate(-S.spin * 1.7);
+  for (let i = 0; i < 6; i++) arc(R * 1.3, i * 1.047, i * 1.047 + 0.62, 1.5, 0.55);
+  ctx.restore();
+  ctx.save(); ctx.rotate(S.spin * 0.6);
+  arc(R * 1.2, 0, Math.PI * 1.25, 6, 0.18);
+  arc(R * 1.2, Math.PI * 1.35, Math.PI * 1.9, 6, 0.4);
+  ctx.restore();
+
+  // voice bars around the core
+  const n = S.bars.length;
+  for (let i = 0; i < n; i++) {
+    const target = S.state === "speaking"
+      ? S.smooth * (0.45 + 0.55 * Math.abs(Math.sin(i * 1.7 + t / 140)))
+      : S.state === "listening" ? 0.08 + 0.05 * Math.sin(i / 3 + t / 300) : 0.02;
+    S.bars[i] += (target - S.bars[i]) * 0.3;
+    const a = (i / n) * Math.PI * 2 - Math.PI / 2, r0 = R * 1.04, r1 = r0 + R * 0.42 * S.bars[i] + 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.lineWidth = 2.5; ctx.strokeStyle = col(0.85); ctx.stroke();
+  }
+
+  // core
+  const pulse = S.state === "speaking" ? S.smooth : 0.12 + 0.06 * Math.sin(t / 700);
+  arc(R * 0.98, 0, Math.PI * 2, 1.5, 0.9);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 0.95);
+  g.addColorStop(0, col(0.25 + pulse * 0.6)); g.addColorStop(0.55, col(0.08 + pulse * 0.2));
+  g.addColorStop(1, col(0));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R * 0.95, 0, Math.PI * 2); ctx.fill();
+  arc(R * (0.42 + pulse * 0.12), 0, Math.PI * 2, 2, 0.8);
+  ctx.save(); ctx.rotate(-S.spin * 2.2);
+  for (let i = 0; i < 4; i++) arc(R * 0.62, i * 1.571 + 0.2, i * 1.571 + 1.2, 2, 0.6);
+  ctx.restore();
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = col(0.9); ctx.textAlign = "center";
+  ctx.font = `300 ${Math.round(R * 0.13)}px "DejaVu Sans", Arial`;
+  ctx.letterSpacing = `${Math.round(R * 0.03)}px`;
+  ctx.fillText("J.A.R.V.I.S.", R * 0.015, R * 0.045);
+  ctx.restore();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ------------------------------------------------------------------ panels
+const panel = (id, on) => $(id).classList.toggle("show", on);
+function showPanels(p) {
+  if (p.clock) { $("clock-t").textContent = p.clock.time; $("clock-ap").textContent = p.clock.ampm;
+    $("clock-d").textContent = p.clock.date; panel("p-clock", true); }
+  if (p.weather) { const w = p.weather;
+    $("w-place").textContent = w.place ? `Atmospherics · ${w.place}` : "Atmospherics";
+    $("w-temp").textContent = w.temp ?? "--"; $("w-desc").textContent = w.desc || "";
+    $("w-range").textContent = `H ${w.hi ?? "-"}°  L ${w.lo ?? "-"}°  ·  ${w.rain ?? 0}% precip`;
+    panel("p-weather", true); }
+  if (p.todos) { const ul = $("todos"); ul.innerHTML = "";
+    (p.todos.length ? p.todos.slice(0, 7) : ["List clear"]).forEach((x) => {
+      const li = document.createElement("li"); li.textContent = x; ul.appendChild(li); });
+    panel("p-todos", true); }
+  if (p.printer) { const pr = p.printer, pct = Math.round((pr.progress || 0) * 100);
+    $("pr-job").textContent = pr.job || "Printer";
+    let info = `${(pr.state || "").toUpperCase()}  ·  ${pct}%`;
+    if (pr.remaining) info += `  ·  ${Math.floor(pr.remaining / 3600)}h ${Math.round(pr.remaining % 3600 / 60)}m left`;
+    $("pr-info").textContent = info; $("pr-bar").style.width = pct + "%"; panel("p-printer", true); }
+  if (p.markets) { const box = $("markets"); box.innerHTML = "";
+    p.markets.forEach((m) => { const row = document.createElement("div"); row.className = "mk";
+      const a = document.createElement("span"); a.textContent = m.name;
+      const b = document.createElement("span"); b.className = m.pct >= 0 ? "up" : "down";
+      b.textContent = (m.pct >= 0 ? "+" : "") + m.pct.toFixed(2) + "%";
+      row.append(a, b); box.appendChild(row); });
+    panel("p-markets", true); }
+}
+function clearPanels() {
+  ["p-clock", "p-weather", "p-todos", "p-printer", "p-markets"].forEach((id) => panel(id, false));
+  $("you").textContent = ""; $("said").textContent = "";
+}
+
+// ------------------------------------------------------------------ events
+let idleTimer = null;
+function onMessage(m) {
+  switch (m.type) {
+    case "config": setAccent(m.accent || S.accent); break;
+    case "state":
+      S.state = m.state; $("status").textContent = LABELS[m.state] ?? "";
+      if (m.state === "listening" && m.followup) $("status").textContent = "Standing by";
+      clearTimeout(idleTimer);
+      if (m.state === "idle") {
+        // linger briefly so the last words can be read, then go dark
+        idleTimer = setTimeout(() => { $("stage").classList.remove("on"); setTimeout(clearPanels, 1300); }, 4000);
+      } else { $("stage").classList.add("on"); }
+      if (m.state === "listening" && !m.followup) $("you").textContent = "";
+      break;
+    case "level": S.level = m.v; break;
+    case "user": $("you").textContent = `“${m.text}”`; $("said").textContent = ""; break;
+    case "jarvis": $("said").textContent = m.text; break;
+    case "panels": showPanels(m); break;
+    case "clear": clearPanels(); break;
+  }
+}
+
+if (location.search.includes("demo")) {
+  // ?demo plays a fake sequence so the HUD can be previewed without the voice service
+  const seq = [
+    [0, { type: "state", state: "alarm" }],
+    [300, { type: "panels", clock: { time: "7:00", ampm: "AM", date: "Saturday, December 12" },
+            weather: { temp: 38, desc: "overcast skies", hi: 45, lo: 31, rain: 40, place: "New York" },
+            todos: ["Order PETG filament", "Feed the fish", "Call the garage"],
+            printer: { state: "printing", job: "fan shroud v3", progress: 0.62, remaining: 4980 },
+            markets: [{ name: "S&P 500", pct: 0.42 }, { name: "Dow", pct: -0.11 },
+                      { name: "Nasdaq", pct: 0.87 }, { name: "Bitcoin", pct: 2.31 }] }],
+    [900, { type: "state", state: "speaking" }],
+    [1000, { type: "jarvis", text: "Good morning, sir. It's seven o'clock in the morning." }],
+  ];
+  seq.forEach(([ms, msg]) => setTimeout(() => onMessage(msg), ms));
+  setInterval(() => onMessage({ type: "level", v: 0.25 + Math.random() * 0.55 }), 60);
+} else {
+  const es = new EventSource("/events");
+  es.onmessage = (e) => onMessage(JSON.parse(e.data));
+}
+</script>
+</body>
+</html>

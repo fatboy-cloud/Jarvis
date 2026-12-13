@@ -1,0 +1,38 @@
+[Unit]
+Description=Jarvis voice assistant (offline)
+After=sound.target ollama.service dashboard.service
+Wants=ollama.service
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+SupplementaryGroups=audio
+WorkingDirectory=/opt/jarvis
+Environment=PYTHONUNBUFFERED=1 HOME=/var/lib/jarvis HF_HUB_OFFLINE=1
+ExecStart=/opt/jarvis/venv/bin/python -m jarvis
+Restart=on-failure
+RestartSec=5
+Nice=-5
+StateDirectory=jarvis
+
+# ---- Privacy: this is the only process that can hear the microphone, ----
+# ---- and the kernel will not let it talk to anything but this Pi.     ----
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# ---- General hardening ----
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+
+[Install]
+WantedBy=multi-user.target

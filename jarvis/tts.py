@@ -1,6 +1,13 @@
-"""Text to speech with Piper (offline), plus the voice effect chain."""
+"""Text to speech: Grok voices (including a cloned custom voice) or Piper, plus the effect chain.
+
+engine = "grok"  -> xAI text to speech through the local cloud bridge. If the
+                    internet or xAI is down, Jarvis falls back to Piper so he
+                    never goes silent.
+engine = "piper" -> fully offline Piper voice (the original setup).
+"""
 import logging
 import re
+import time
 
 import numpy as np
 
@@ -42,6 +49,13 @@ def voice_fx(x, rate, room):
     return (y * (0.89 / peak)).astype(np.float32)
 
 
+def resample(x, src, dst):
+    if src == dst or not len(x):
+        return x.astype(np.float32)
+    n = int(round(len(x) * dst / src))
+    return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+
+
 _CLEAN = [
     (re.compile(r"[*_#`~>|]+"), ""),                       # markdown
     (re.compile(r"[\U0001F000-\U0001FAFF☀-➿]"), ""),  # emoji
@@ -58,17 +72,14 @@ def clean_text(text):
     return text.strip()
 
 
-class TTS:
+class Piper:
     def __init__(self, cfg):
         from piper import PiperVoice
 
         t = cfg["tts"]
-        path = resolve(t["voice"])
-        self.voice = PiperVoice.load(str(path))
+        self.voice = PiperVoice.load(str(resolve(t["voice"])))
         self.rate = int(self.voice.config.sample_rate)
         self.length_scale = float(t["length_scale"])
-        self.effects = bool(t["effects"])
-        self.room = make_room(self.rate)
         self._syn_config = None
         if not hasattr(self.voice, "synthesize_stream_raw"):  # piper-tts 1.3+
             try:
@@ -78,9 +89,6 @@ class TTS:
                 log.warning("SynthesisConfig unavailable; using the voice's default speed")
 
     def synth(self, text):
-        text = clean_text(text)
-        if not text:
-            return np.zeros(0, np.float32)
         v = self.voice
         if hasattr(v, "synthesize_stream_raw"):  # piper-tts 1.2
             raw = b"".join(v.synthesize_stream_raw(text, length_scale=self.length_scale))
@@ -88,5 +96,61 @@ class TTS:
         else:
             chunks = v.synthesize(text, syn_config=self._syn_config) if self._syn_config else v.synthesize(text)
             pcm = np.concatenate([np.frombuffer(c.audio_int16_bytes, np.int16) for c in chunks])
-        audio = pcm.astype(np.float32) / 32768.0
-        return voice_fx(audio, self.rate, self.room) if self.effects else audio
+        return pcm.astype(np.float32) / 32768.0, self.rate
+
+
+class GrokVoice:
+    RATE = 24000
+
+    def __init__(self, cfg, voice_id=None):
+        from .cloud import BridgeClient
+
+        t = cfg["tts"]
+        self.bridge = BridgeClient(cfg)
+        self.voice_id = voice_id or t["grok_voice"]
+        self.speed = float(t["grok_speed"])
+        self.rate = self.RATE
+
+    def synth(self, text):
+        return self.bridge.tts(text, self.voice_id, self.speed, timeout=10)
+
+
+class TTS:
+    """Turns a sentence into float32 audio at self.rate, with the Jarvis effect chain."""
+
+    def __init__(self, cfg, voice_id=None):
+        t = cfg["tts"]
+        self.engine = t.get("engine", "grok").lower()
+        self.effects = bool(t["effects"])
+        self.primary = GrokVoice(cfg, voice_id) if self.engine == "grok" else None
+        self.backup = None
+        try:
+            self.backup = Piper(cfg)  # offline voice: main voice for "piper", fallback for "grok"
+        except Exception as exc:
+            if self.primary is None:
+                raise
+            log.warning("Piper fallback voice unavailable: %s", exc)
+        if self.primary is None:
+            self.primary, self.backup = self.backup, None
+        self.rate = self.primary.rate
+        self.room = make_room(self.rate)
+        self._down_until = 0.0   # after a failure, skip the cloud voice for a minute
+
+    def synth(self, text):
+        text = clean_text(text)
+        if not text:
+            return np.zeros(0, np.float32)
+        use_backup = self.backup is not None and time.monotonic() < self._down_until
+        if not use_backup:
+            try:
+                audio, rate = self.primary.synth(text)
+            except Exception as exc:
+                if self.backup is None:
+                    raise
+                log.warning("Grok voice unavailable (%s); using the offline voice for a minute", exc)
+                self._down_until = time.monotonic() + 60
+                use_backup = True
+        if use_backup:
+            audio, rate = self.backup.synth(text)
+        audio = resample(audio, rate, self.rate)
+        return voice_fx(audio, self.rate, self.room) if self.effects and len(audio) else audio

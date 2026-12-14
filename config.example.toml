@@ -22,11 +22,11 @@ openwakeword_model = ""    # e.g. "models/jarvis.onnx" with engine = "openwakewo
 openwakeword_threshold = 0.5
 
 [audio]
-input_device = "default"   # see `python -m jarvis --devices`
+input_device = "default"   # see `jarvis --devices`
 output_device = "default"
 mic_channels = 2           # the I2S card captures stereo
 mic_channel_index = 0      # INMP441 with L/R tied to GND = left channel (0)
-mic_gain = 12.0            # INMP441 is quiet; use --test-mic to tune
+mic_gain = 12.0            # INMP441 is quiet; use `jarvis --test-mic` to tune
 volume = 0.7               # 0.0 - 1.0 (can also be changed by voice)
 speech_threshold_db = 10.0 # how far above background noise counts as speech
 silence_seconds = 0.9      # pause that ends a command
@@ -35,24 +35,44 @@ no_speech_timeout_seconds = 6
 followup_seconds = 8       # after he answers, listen this long for a follow-up
 
 [stt]
-model = "models/faster-whisper-base.en"
+# Speech recognition always runs on the Pi: your voice never leaves the house.
+model = "models/faster-distil-whisper-small.en"  # more accurate than base.en (the old default)
 compute_type = "int8"
 threads = 4
+beam_size = 5              # 1 = fastest, 5 = more accurate
+use_hints = true           # prime it with your to-do items, markets and printer presets
+hints = ["Jarvis", "PLA", "PETG", "ABS", "TPU", "Fluidd", "Nasdaq", "S&P", "Bitcoin", "gantry", "preheat"]
 
 [tts]
+engine = "grok"            # "grok" (cloud voice, incl. your cloned voice) or "piper" (offline)
+grok_voice = "rex"         # a built-in voice, or your custom voice ID (see `jarvis --voices`)
+grok_speed = 0.95          # 0.5 - 2.0
+# Offline Piper voice: used when engine = "piper", and as the fallback if the internet is down.
 voice = "models/piper/en_GB-alan-medium.onnx"
-length_scale = 1.05        # above 1 = slower, more measured delivery
+length_scale = 1.05        # Piper only: above 1 = slower, more measured delivery
 effects = true             # EQ + light room + doubler for the "AI in the walls" sound
 
 [llm]
-url = "http://127.0.0.1:11434"   # must stay on this machine
-model = "qwen2.5:1.5b"
+provider = "grok"          # "grok" (via the cloud bridge) or "ollama" (the original offline setup)
 temperature = 0.6
-max_tokens = 160
-context_window = 2048
+max_tokens = 200
 history_turns = 6
 history_reset_minutes = 10
+# Ollama settings (only used when provider = "ollama")
+url = "http://127.0.0.1:11434"   # must stay on this machine
+model = "qwen2.5:1.5b"
+context_window = 2048
 disable_thinking = false   # set true if you switch to a "thinking" model such as qwen3
+
+[grok]
+model = "grok-4.20-non-reasoning"   # fast, no "thinking" delay; `jarvis --check` lists others
+
+[bridge]
+# The cloud bridge is the only part of Jarvis allowed on the internet. It runs as its
+# own account with no access to the microphone; the voice service sends it text only.
+port = 8766
+key_file = "/etc/jarvis/xai.key"   # set with: sudo jarvis-set-key
+timeout_seconds = 60
 
 [dashboard]
 url = "http://127.0.0.1:8080"    # the home dashboard on this Pi

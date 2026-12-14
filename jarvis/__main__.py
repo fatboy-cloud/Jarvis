@@ -5,7 +5,10 @@
     python -m jarvis --devices    list audio devices
     python -m jarvis --test-mic   live microphone level meter (tune mic_gain)
     python -m jarvis --test-wake  say "Jarvis" and watch it detect you
-    python -m jarvis --say "..."  speak a sentence in Jarvis's voice
+    python -m jarvis --say "..."  speak a sentence in Jarvis's voice (--voice ID to try another)
+    python -m jarvis --voices     list Grok voices, including your custom (cloned) ones
+    python -m jarvis --voice-script   the passage to read for a voice clone
+    python -m jarvis --record-voice   record that passage for xAI Custom Voices
     python -m jarvis --ask "..."  answer a typed question out loud (skills + LLM)
     python -m jarvis --briefing   run the morning briefing now
 """
@@ -32,18 +35,43 @@ def check(cfg):
         section, name = key.split(".")
         p = config.resolve(cfg[section][name])
         line(p.exists(), label, str(p))
-    llm_url = cfg["llm"]["url"]
-    up = localhttp.reachable(llm_url)
-    line(up, "Ollama reachable on this machine", llm_url)
-    if up:
-        try:
-            tags = localhttp.get_json(llm_url.rstrip("/") + "/api/tags")
-            names = [m["name"] for m in tags.get("models", [])]
-            want = cfg["llm"]["model"]
-            line(any(n == want or n.split(":")[0] == want for n in names), f"model {want} pulled",
-                 ", ".join(names) or "none")
-        except Exception as exc:
-            line(False, "Ollama model list", str(exc))
+    provider = cfg["llm"].get("provider", "grok")
+    if provider == "grok" or cfg["tts"].get("engine") == "grok":
+        from .cloud import BridgeClient
+        b = BridgeClient(cfg)
+        up = b.available()
+        line(up, "Cloud bridge running (jarvis-bridge.service)", b.url)
+        if up:
+            try:
+                line(b.get("/health").get("key"), "xAI API key set", "sudo jarvis-set-key")
+                if provider == "grok":
+                    ids = []
+                    for m in b.get("/models").get("data", []):
+                        ids += [m.get("id")] + list(m.get("aliases") or [])
+                    want = cfg["grok"]["model"]
+                    line(want in ids, f"Grok model {want} available",
+                         ", ".join(sorted(i for i in ids if i and "grok" in i)[:12]))
+                if cfg["tts"].get("engine") == "grok":
+                    v = b.get("/voices")
+                    names = _voice_ids(v)
+                    want = cfg["tts"]["grok_voice"]
+                    line(want.lower() in [n.lower() for n in names], f"Grok voice '{want}' available",
+                         ", ".join(names))
+            except Exception as exc:
+                line(False, "Talking to xAI through the bridge", str(exc))
+    if provider == "ollama":
+        llm_url = cfg["llm"]["url"]
+        up = localhttp.reachable(llm_url)
+        line(up, "Ollama reachable on this machine", llm_url)
+        if up:
+            try:
+                tags = localhttp.get_json(llm_url.rstrip("/") + "/api/tags")
+                names = [m["name"] for m in tags.get("models", [])]
+                want = cfg["llm"]["model"]
+                line(any(n == want or n.split(":")[0] == want for n in names), f"model {want} pulled",
+                     ", ".join(names) or "none")
+            except Exception as exc:
+                line(False, "Ollama model list", str(exc))
     dash = cfg["dashboard"]["url"]
     line(localhttp.reachable(dash), "Home dashboard reachable", dash)
     try:
@@ -55,6 +83,42 @@ def check(cfg):
         line(False, "Audio devices", str(exc))
     print("All good." if ok else "Some checks failed (see above).")
     return 0 if ok else 1
+
+
+def _voice_ids(v):
+    ids = []
+    for group in ("builtin", "custom"):
+        items = v.get(group) or []
+        if isinstance(items, dict):
+            items = items.get("voices") or items.get("data") or []
+        for item in items:
+            if isinstance(item, str):
+                ids.append(item)
+            elif isinstance(item, dict):
+                ids.append(str(item.get("voice_id") or item.get("id") or item.get("name")))
+    return ids
+
+
+def list_voices(cfg):
+    from .cloud import BridgeClient
+    v = BridgeClient(cfg).get("/voices")
+    for group, title in (("builtin", "Built-in voices"), ("custom", "Your custom voices")):
+        items = v.get(group) or []
+        if isinstance(items, dict):
+            items = items.get("voices") or items.get("data") or []
+        print(f"{title}:")
+        if not items:
+            print("  (none)" + (f"  [{v['custom_error']}]" if group == "custom" and v.get("custom_error") else ""))
+        for item in items:
+            if isinstance(item, dict):
+                vid = item.get("voice_id") or item.get("id")
+                name = item.get("name") or ""
+                desc = item.get("description") or ""
+                print(f"  {vid:<16} {name} {('- ' + desc) if desc else ''}")
+            else:
+                print(f"  {item}")
+    print('\nTry one:   jarvis --say "Good evening, sir." --voice <id>')
+    print('Use it:    set grok_voice = "<id>" under [tts] in config.toml, then restart jarvis')
 
 
 def test_mic(cfg, seconds=20):
@@ -97,10 +161,10 @@ def test_wake(cfg):
         pass
 
 
-def speak(cfg, text):
+def speak(cfg, text, voice=None):
     from .audio import Player
     from .tts import TTS
-    tts = TTS(cfg)
+    tts = TTS(cfg, voice_id=voice)
     t0 = time.monotonic()
     clip = tts.synth(text)
     print(f"synthesised {len(clip) / tts.rate:.1f}s of speech in {time.monotonic() - t0:.2f}s")
@@ -151,6 +215,12 @@ def main(argv=None):
     p.add_argument("--say")
     p.add_argument("--ask")
     p.add_argument("--briefing", action="store_true")
+    p.add_argument("--voice", help="with --say: try a different Grok voice ID")
+    p.add_argument("--voices", action="store_true")
+    p.add_argument("--voice-script", action="store_true")
+    p.add_argument("--record-voice", nargs="?", const="/var/lib/jarvis/voice-sample.wav",
+                   metavar="FILE", help="default: /var/lib/jarvis/voice-sample.wav")
+    p.add_argument("--seconds", type=int, default=75, help="with --record-voice")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -167,7 +237,16 @@ def main(argv=None):
     if args.test_wake:
         return test_wake(cfg)
     if args.say:
-        return speak(cfg, args.say)
+        return speak(cfg, args.say, args.voice)
+    if args.voices:
+        return list_voices(cfg)
+    if args.voice_script:
+        from .voice_sample import SCRIPT
+        print(SCRIPT)
+        return 0
+    if args.record_voice:
+        from .voice_sample import record
+        return 0 if record(cfg, args.record_voice, args.seconds) else 1
     if args.ask:
         return ask(cfg, args.ask)
     if args.briefing:

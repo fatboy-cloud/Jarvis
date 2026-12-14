@@ -1,7 +1,7 @@
 [Unit]
-Description=Jarvis voice assistant (offline)
-After=sound.target ollama.service dashboard.service
-Wants=ollama.service
+Description=Jarvis voice assistant (hears the mic; no internet access)
+After=sound.target jarvis-bridge.service dashboard.service
+
 
 [Service]
 Type=simple

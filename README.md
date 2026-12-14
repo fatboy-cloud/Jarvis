@@ -14,7 +14,8 @@ runs on the Pi. The microphone can't reach the internet.
 INMP441 mic ─I2S─▶ wake word "Jarvis" (Vosk) ─▶ speech to text (faster-whisper)
                                                      │
                            built-in skills ◀─────────┤ (time, weather, to-dos,
-                           (instant, exact)          │  printer, markets, volume)
+                           (instant, exact)          │  printer, fish feeder,
+                                                     │  markets, volume)
                                                      ▼
                                     local LLM (Ollama, qwen2.5:1.5b) for everything else
                                                      │
@@ -26,7 +27,7 @@ MAX98357A amp ◀─I2S─ British voice + effects (Piper) ◀┘ ──▶ proj
 * **Follow-ups:** after answering, he listens for 8 seconds for a follow-up without
   the wake word. "That will be all" ends the conversation.
 * **Morning alarm:** at the set time he plays a chime, greets you with the time,
-  date, weather, to-do list, printer status and (on weekdays) the markets, then
+  date, weather, to-do list, printer and fish feeder status and (on weekdays) the markets, then
   listens for 30 seconds without needing the wake word.
 * **Data** comes from the dashboard's own API on `127.0.0.1:8080`, so Jarvis
   never fetches anything from the internet himself. He can also add items to
@@ -105,6 +106,7 @@ After a config change: `sudo systemctl restart jarvis`. Logs: `journalctl -u jar
 * "What's on my list?" / "Add filament to my list" / "Remind me to call the garage"
 * "Mark feed the fish as done"
 * "How's the printer doing?"
+* "Have the fish been fed?" / "How much fish food is left?" / "When's the next feeding?"
 * "Preheat the printer for PLA" (any preset saved in Fluidd; "preheat the printer" asks which) / "Cool down the printer"
 * "Home the printer" / "Level the gantry" (he tells you when it's finished)
 * "Cancel the print" / "Turn off the printer" (he asks you to say yes first)

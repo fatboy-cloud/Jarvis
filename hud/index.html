@@ -55,6 +55,9 @@
     <div id="p-printer" class="panel"><div class="label">Fabrication</div>
       <div class="mid" id="pr-job"></div><div class="sub" id="pr-info"></div>
       <div class="bar"><i id="pr-bar" style="width:0"></i></div></div>
+    <div id="p-feeder" class="panel"><div class="label">Aquatics</div>
+      <div class="mid" id="fd-main"></div><div class="sub" id="fd-info"></div>
+      <div class="bar"><i id="fd-bar" style="width:0"></i></div></div>
     <div id="p-markets" class="panel"><div class="label">Markets</div><div id="markets"></div></div>
   </div>
   <div id="status"></div>
@@ -178,6 +181,14 @@ function showPanels(p) {
     let info = `${(pr.state || "").toUpperCase()}  ·  ${pct}%`;
     if (pr.remaining) info += `  ·  ${Math.floor(pr.remaining / 3600)}h ${Math.round(pr.remaining % 3600 / 60)}m left`;
     $("pr-info").textContent = info; $("pr-bar").style.width = pct + "%"; panel("p-printer", true); }
+  if (p.feeder) { const fd = p.feeder, tot = fd.total || 0, left = fd.left || 0;
+    $("fd-main").textContent = fd.state === "error" ? "Feeder fault" : `${left} of ${tot} feeds left`;
+    let info = (fd.state || "").toUpperCase();
+    if (fd.error) info += `  ·  ${fd.error}`;
+    else if (fd.state === "waiting" && fd.next >= 0)
+      info += `  ·  next in ${Math.floor(fd.next / 3600)}h ${Math.round(fd.next % 3600 / 60)}m`;
+    $("fd-info").textContent = info;
+    $("fd-bar").style.width = (tot ? Math.round(left / tot * 100) : 0) + "%"; panel("p-feeder", true); }
   if (p.markets) { const box = $("markets"); box.innerHTML = "";
     p.markets.forEach((m) => { const row = document.createElement("div"); row.className = "mk";
       const a = document.createElement("span"); a.textContent = m.name;
@@ -187,7 +198,7 @@ function showPanels(p) {
     panel("p-markets", true); }
 }
 function clearPanels() {
-  ["p-clock", "p-weather", "p-todos", "p-printer", "p-markets"].forEach((id) => panel(id, false));
+  ["p-clock", "p-weather", "p-todos", "p-printer", "p-feeder", "p-markets"].forEach((id) => panel(id, false));
   $("you").textContent = ""; $("said").textContent = "";
 }
 
@@ -222,6 +233,7 @@ if (location.search.includes("demo")) {
             weather: { temp: 38, desc: "overcast skies", hi: 45, lo: 31, rain: 40, place: "New York" },
             todos: ["Order PETG filament", "Feed the fish", "Call the garage"],
             printer: { state: "printing", job: "fan shroud v3", progress: 0.62, remaining: 4980 },
+            feeder: { state: "waiting", left: 9, total: 14, next: 30600, error: "" },
             markets: [{ name: "S&P 500", pct: 0.42 }, { name: "Dow", pct: -0.11 },
                       { name: "Nasdaq", pct: 0.87 }, { name: "Bitcoin", pct: 2.31 }] }],
     [900, { type: "state", state: "speaking" }],

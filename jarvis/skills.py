@@ -108,6 +108,9 @@ class Skills:
             (r"\b(weather|temperature|forecast|rain|raining|snow|snowing|umbrella|jacket|coat|"
              r"cold|hot|warm) ?(out|outside|today|tomorrow)?\b", self.weather),
             (r"\b(printer|print job|printing|the print|3d print)\b", self.printer),
+            # after the to-do rules, so "mark feed the fish as done" still ticks the list
+            (r"\b(feeder|fish (been |get |got |were )?fed|fed the fish|feed(ing)? the fish|"
+             r"fish food|next feed(ing)?|feeds? left|pockets? left)\b", self.feeder),
             (r"\b(stocks?|markets?|s&p|s and p|dow|nasdaq|bitcoin|crypto|portfolio)\b", self.markets),
             (r"\b(volume|louder|quieter|softer|speak up|too loud|turn (it )?(up|down))\b", self.volume),
             (r"\bwhat('s| is)? (the )?time\b|\btime is it\b", self.time),
@@ -342,6 +345,57 @@ class Skills:
             return Reply("There's no printer connected to the dashboard.")
         return Reply(self.printer_sentence(p), panels=self.printer_panel(p) if p.get("online") else {})
 
+    # ----------------------------------------------------------- fish feeder
+    def feeder_data(self):
+        f = self.dash.get("/api/feeder")
+        if not f or not f.get("configured"):
+            return None
+        return f
+
+    @staticmethod
+    def _feeds_left(f):
+        total = int(f.get("moves_total") or 0)
+        return max(total - int(f.get("moves_done") or 0), 0), total
+
+    @staticmethod
+    def _in(seconds):
+        seconds = int(seconds or 0)
+        return "less than a minute" if seconds < 60 else say_duration(seconds)
+
+    def feeder_sentence(self, f, brief=False):
+        if not f.get("online"):
+            return "The fish feeder appears to be offline."
+        state = f.get("state")
+        left, total = self._feeds_left(f)
+        if state == "error":
+            err = (f.get("error") or "").strip().rstrip(".")
+            return (f"The fish feeder reports a fault, {self.title}"
+                    + (f": {err}." if err else ". You may want to take a look."))
+        if state == "done" or (total and left == 0):
+            return f"The fish feeder is empty, {self.title}. It will need refilling."
+        if state == "homing":
+            return None if brief else "The fish feeder is finding its home position."
+        if state == "moving":
+            return "The fish feeder is dispensing now."
+        s = f"The fish feeder has {left} feed{'s' if left != 1 else ''} left"
+        if left <= 2:
+            s += ", so it will need refilling soon"
+        nxt = f.get("next_move_in_s")
+        if not brief and nxt is not None and nxt >= 0:
+            s += f". The next one is in {self._in(nxt)}"
+        return s + "."
+
+    def feeder_panel(self, f):
+        left, total = self._feeds_left(f)
+        return {"feeder": {"state": f.get("state"), "left": left, "total": total,
+                           "next": f.get("next_move_in_s"), "error": f.get("error") or ""}}
+
+    def feeder(self, t):
+        f = self.feeder_data()
+        if not f:
+            return Reply("There's no fish feeder connected to the dashboard.")
+        return Reply(self.feeder_sentence(f), panels=self.feeder_panel(f) if f.get("online") else {})
+
     # ------------------------------------------------------- printer controls
     # Each one is a POST to the dashboard, which passes it to Moonraker/Klipper.
     PC_CANCEL = re.compile(r"\b(cancel|stop|abort|kill|end)\b.*\b(print|printing|job)\b")
@@ -561,6 +615,13 @@ class Skills:
             if line:
                 parts.append(line)
                 panels.update(self.printer_panel(p))
+        f = self.feeder_data()
+        if f:
+            line = self.feeder_sentence(f, brief=True)
+            if line:
+                parts.append(line)
+                if f.get("online"):
+                    panels.update(self.feeder_panel(f))
         if now.weekday() < 5:
             quotes = self.market_rows()
             if quotes:
@@ -589,4 +650,12 @@ class Skills:
         p = self.printer_data()
         if p and p.get("online"):
             bits.append(f"3D printer {p.get('state')}, {round((p.get('progress') or 0) * 100)}% done")
+        f = self.feeder_data()
+        if f:
+            if f.get("online"):
+                left, total = self._feeds_left(f)
+                bits.append(f"fish feeder {f.get('state')}, {left} of {total} feeds left"
+                            + (f", fault: {f['error']}" if f.get("error") else ""))
+            else:
+                bits.append("fish feeder offline")
         return "; ".join(bits)

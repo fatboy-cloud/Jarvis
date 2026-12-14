@@ -116,9 +116,13 @@ def record(mic, cfg, start_timeout, on_start=None):
     t0 = time.monotonic()
     while True:
         r = mic.read(0.3)
-        if r is None:
+        if r is None:  # no audio arriving at all (mic stalled): never wait forever
             if not started and time.monotonic() - t0 > start_timeout:
                 return None
+            if started:
+                silence += 0.3
+                if silence >= silence_needed:
+                    break
             continue
         _, frame = r
         speech = mic.is_speech(frame)

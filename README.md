@@ -1,25 +1,35 @@
 # Jarvis
 
-An offline, Jarvis-style voice assistant and alarm clock for a Raspberry Pi 5.
+A Jarvis-style voice assistant and alarm clock for a Raspberry Pi 5, powered by Grok.
 It runs alongside the [home dashboard](https://github.com/fatboy-cloud/claude-dashboard)
 on the same Pi, wakes you every morning with a spoken briefing, and answers
 whenever you say **"Jarvis"**. A projector shows a HUD while he talks.
 
-Everything (wake word, speech recognition, the language model and the voice)
-runs on the Pi. The microphone can't reach the internet.
+The wake word and speech recognition run on the Pi, so **your voice never leaves
+the house**. Only the *text* of what you asked goes to Grok, through a separate
+"cloud bridge" that has no access to the microphone. Jarvis can speak in any Grok
+voice, including one cloned from a recording you make.
+
+The original fully offline version (Ollama + Piper) is kept on the
+[`offline-v1`](https://github.com/fatboy-cloud/Jarvis/tree/offline-v1) branch, and the same code still runs fully
+offline with `provider = "ollama"` and `engine = "piper"` in `config.toml`.
 
 ## How it works
 
 ```
-INMP441 mic ─I2S─▶ wake word "Jarvis" (Vosk) ─▶ speech to text (faster-whisper)
-                                                     │
-                           built-in skills ◀─────────┤ (time, weather, to-dos,
-                           (instant, exact)          │  printer, fish feeder,
-                                                     │  markets, volume)
-                                                     ▼
-                                    local LLM (Ollama, qwen2.5:1.5b) for everything else
-                                                     │
-MAX98357A amp ◀─I2S─ British voice + effects (Piper) ◀┘ ──▶ projector HUD (127.0.0.1:8765)
+           ┌──────────── jarvis.service: hears the mic, NO internet ────────────┐
+INMP441 ─I2S─▶ wake word "Jarvis" (Vosk) ─▶ speech to text (distil-whisper, on the Pi)
+           │                                           │
+           │                 built-in skills ◀─────────┤ (time, weather, to-dos, printer,
+           │                 (instant, exact)          │  fish feeder, markets, volume)
+           │                                           ▼  text only
+MAX98357A ◀┼── voice + effects ◀── audio ──┐    127.0.0.1:8766
+           │   (Piper if offline)          │           │
+           └───────────────────────────────┼───────────┼─────────▶ projector HUD
+                                           │           ▼
+           ┌──── jarvis-bridge.service: internet, NO audio devices, holds the API key ────┐
+           │      Grok chat (grok-4.20-non-reasoning)  +  Grok text to speech (your voice) │
+           └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 * **One breath or two:** "Jarvis, what's the weather?" works in one go; or say
@@ -29,9 +39,10 @@ MAX98357A amp ◀─I2S─ British voice + effects (Piper) ◀┘ ──▶ proj
 * **Morning alarm:** at the set time he plays a chime, greets you with the time,
   date, weather, to-do list, printer and fish feeder status and (on weekdays) the markets, then
   listens for 30 seconds without needing the wake word.
-* **Data** comes from the dashboard's own API on `127.0.0.1:8080`, so Jarvis
-  never fetches anything from the internet himself. He can also add items to
+* **Data** comes from the dashboard's own API on `127.0.0.1:8080`. He can also add items to
   your to-do list and tick them off.
+* **If the internet drops,** the built-in skills keep working, he speaks in the
+  offline Piper voice, and tells you his reasoning core is unavailable for anything else.
 
 ## Privacy
 
@@ -40,13 +51,18 @@ MAX98357A amp ◀─I2S─ British voice + effects (Piper) ◀┘ ──▶ proj
 | The process that hears the mic has no internet | `jarvis.service` runs with `IPAddressDeny=any`, `IPAddressAllow=localhost` (enforced by the kernel) |
 | Only Jarvis can open the mic | udev rule gives the capture device to the `jarvis` account only and drops desktop access |
 | Browsers can't see the mic | The I2S card is hidden from PipeWire/WirePlumber; the HUD browser also runs with `--deny-permission-prompts` |
-| The language model is local | Ollama is bound to `127.0.0.1:11434`; Jarvis's code also refuses any non-loopback URL |
-| Audio is never stored or sent | Audio is held in RAM only (a 10-second ring buffer) and only text goes to the HUD |
+| Your voice never leaves the Pi | Wake word and speech recognition run locally; Jarvis's code refuses any non-loopback URL |
+| Only text goes online | The cloud bridge accepts text only, runs as its own account with `PrivateDevices=yes` (it can't see any audio device), and only contacts `api.x.ai` |
+| The API key is separate | `/etc/jarvis/xai.key` is readable by the bridge only, not by the process that hears the mic |
+| No web page can use the bridge | It listens on `127.0.0.1` only and requires a custom header that browsers can't send cross-site |
+| Audio is never stored | Mic audio is held in RAM only (a 10-second ring buffer) |
 
 `sudo bash scripts/privacy-check.sh` tests all of this on the real Pi,
 including a live test that the kernel blocks internet access for the sandbox.
 
-Only `install.sh` uses the internet, to download packages and models once.
+What does go to xAI: the text of questions the built-in skills can't answer
+(plus a short summary of the weather, your to-do list, printer and feeder so Grok
+can answer about them), and the sentences Jarvis speaks.
 
 ## Wiring
 
@@ -79,13 +95,14 @@ sudo reboot
 # 3. Prove the hardware works (you should hear yourself back)
 bash scripts/test-audio.sh
 
-# 4. Install everything (packages, models, Ollama, service) and reboot
+# 4. Install everything (packages, models, services), add your xAI key, reboot
 sudo bash scripts/install.sh
-sudo nano config.toml        # alarm time, how he addresses you, etc.
+sudo jarvis-set-key          # paste a key from https://console.x.ai (API Keys)
+sudo nano config.toml        # alarm time, how he addresses you, voice, etc.
 sudo reboot
 
 # 5. Check and tune
-jarvis --check               # models, Ollama, dashboard, audio
+jarvis --check               # models, Grok key/model/voice, dashboard, audio
 jarvis --test-mic            # live level meter: tune audio.mic_gain
 jarvis --test-wake           # say "Jarvis" and watch it detect you
 jarvis --say "Good evening, sir."
@@ -97,7 +114,52 @@ bash scripts/setup-hud.sh
 sudo bash scripts/privacy-check.sh
 ```
 
-After a config change: `sudo systemctl restart jarvis`. Logs: `journalctl -u jarvis -f`.
+After a config change: `sudo systemctl restart jarvis`.
+Logs: `journalctl -u jarvis -f` (voice) and `journalctl -u jarvis-bridge -f` (cloud).
+
+### Upgrading from the offline version
+
+```bash
+cd /opt/jarvis
+sudo git fetch && sudo git checkout main && sudo git pull
+sudo bash scripts/install.sh     # downloads the new speech model, sets up the bridge
+sudo jarvis-set-key
+sudo systemctl restart jarvis
+jarvis --check
+sudo systemctl disable --now ollama   # optional: frees its memory if you don't go back
+```
+
+`install.sh` switches `config.toml` from `base.en` to `distil-small.en` for you.
+To go back to fully offline: set `provider = "ollama"` under `[llm]` and
+`engine = "piper"` under `[tts]`, then re-run `install.sh` (or check out `offline-v1`).
+
+## Giving Jarvis a cloned voice
+
+xAI's Custom Voices clones a voice from about a minute of natural speech. **Only
+clone your own voice, or someone who has agreed to it.** xAI verifies consent
+before it creates a voice.
+
+1. Record the sample. Either read the passage from `jarvis --voice-script` into
+   your phone in a quiet room (usually the best quality), or record it through
+   Jarvis's own mic:
+   ```bash
+   jarvis --record-voice          # 75 s, saved to /var/lib/jarvis/voice-sample.wav
+   sudo cp /var/lib/jarvis/voice-sample.wav ~/ && sudo chown $USER ~/voice-sample.wav
+   ```
+2. Upload it at [console.x.ai](https://console.x.ai) → Voice → Custom Voices and
+   follow the verification steps.
+3. Find its voice ID and try it:
+   ```bash
+   jarvis --voices
+   jarvis --say "Good evening, sir. All systems are operational." --voice <id>
+   ```
+4. Make it his voice: `grok_voice = "<id>"` under `[tts]` in `config.toml`, then
+   `sudo systemctl restart jarvis`.
+
+`tts.effects = true` keeps the subtle "AI in the walls" processing on top of the
+cloned voice; set it to `false` to hear the clone exactly as recorded.
+`tts.grok_speed` sets the pace. Not cloning? `jarvis --voices` lists the built-in
+voices (`rex`, `leo`, `sal` ...) to choose from.
 
 ## Things to try
 
@@ -113,7 +175,7 @@ After a config change: `sudo systemctl restart jarvis`. Logs: `journalctl -u jar
 * "How are the markets?" / "What's Bitcoin at?"
 * "Brief me" (the full morning rundown, any time)
 * "Louder" / "Volume 6" / "Status report"
-* Anything else goes to the local model: "Jarvis, how long should I let epoxy cure?"
+* Anything else goes to Grok: "Jarvis, how long should I let epoxy cure?"
 * "That will be all"
 
 Test hooks (from the Pi itself):
@@ -128,8 +190,11 @@ Test hooks (from the Pi itself):
 | Ignores "Jarvis" | Lower `wake.min_confidence`, raise `audio.mic_gain`, check `--test-mic` |
 | Cuts you off mid-sentence | Raise `audio.silence_seconds` |
 | Hears background noise as speech | Raise `audio.speech_threshold_db` |
-| Voice | Set `tts.voice` to `models/piper/en_GB-northern_english_male-medium.onnx` to compare; `tts.length_scale` sets the pace |
-| Smarter answers | `llm.model = "qwen2.5:3b"` (`ollama pull qwen2.5:3b`). Slower: roughly 2-5 words a second |
+| Mishears words | `stt.beam_size = 5` (default) is the accurate setting; add names he gets wrong to `stt.hints`. Your to-do items, markets and printer presets are added automatically |
+| Speech recognition too slow | `stt.beam_size = 2`, or `stt.model = "models/faster-whisper-base.en"` (re-run install.sh) |
+| Even better recognition | `stt.model = "models/faster-whisper-small.en"` (re-run install.sh). Roughly twice as slow as distil-small |
+| Voice | `tts.grok_voice` (see `jarvis --voices`), `tts.grok_speed`; the offline fallback is `tts.voice` |
+| Different Grok model | `grok.model`; `jarvis --check` lists the models on your account. Non-reasoning models answer fastest |
 | HUD colour | `hud.accent` |
 
 ## Things to check on the first run
@@ -153,9 +218,12 @@ jarvis/        the voice service (python -m jarvis)
   assistant.py   main loop: wake → listen → answer → speak, alarm clock
   audio.py       mic capture, speech detection, playback
   wake.py        wake word (Vosk, or optional openWakeWord)
-  stt.py         faster-whisper speech recognition
-  tts.py         Piper voice + effects chain
-  llm.py         Ollama chat, streamed sentence by sentence
+  stt.py         faster-whisper speech recognition (beam search + word hints)
+  tts.py         Grok voice (or Piper) + effects chain, offline fallback
+  llm.py         Grok (or Ollama) chat, streamed sentence by sentence
+  bridge.py      the cloud bridge service: the only part allowed online
+  cloud.py       how the voice service talks to the bridge
+  voice_sample.py  recording a sample for a cloned voice
   skills.py      built-in commands using the dashboard API
   persona.py     personality prompt and spoken-English helpers
   hud_server.py  HUD page + live events

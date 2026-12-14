@@ -659,3 +659,13 @@ class Skills:
             else:
                 bits.append("fish feeder offline")
         return "; ".join(bits)
+
+    # ------------------------------------------------------ speech-recognition hints
+    def vocabulary(self):
+        """Names Jarvis is likely to hear, so speech recognition spells them right."""
+        words = []
+        todos = self.open_todos() or []
+        words += [i["text"] for i in todos[:15]]
+        words += [q["name"] for q in (self.market_rows() or [])[:12]]
+        words += self._presets() or []
+        return words

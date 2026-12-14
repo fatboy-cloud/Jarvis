@@ -49,6 +49,7 @@ class Jarvis:
         self.hud.start()
         threading.Thread(target=self.llm.warm, daemon=True, name="llm-warm").start()
         threading.Thread(target=self._alarm_clock, daemon=True, name="alarm").start()
+        threading.Thread(target=self._refresh_hints, daemon=True, name="hints").start()
         self.mic.start()
         log.info("listening for '%s'", self.cfg["wake"]["word"])
         if self.cfg["hud"].get("announce_startup", True):
@@ -181,6 +182,16 @@ class Jarvis:
             self.wake.reset()
         if spoken:
             log.info("said: %s", " ".join(spoken))
+
+    # ============================================================== hints
+    def _refresh_hints(self):
+        """Keep speech recognition primed with your to-do items, markets and presets."""
+        while True:
+            try:
+                self.stt.set_hints(self.skills.vocabulary())
+            except Exception as exc:
+                log.debug("hint refresh failed: %s", exc)
+            time.sleep(300)
 
     # =============================================================== alarm
     def _alarm_clock(self):

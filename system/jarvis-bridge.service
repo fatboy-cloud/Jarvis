@@ -1,0 +1,34 @@
+[Unit]
+Description=Jarvis cloud bridge (text only, no microphone access)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis-bridge
+Group=jarvis-bridge
+WorkingDirectory=/opt/jarvis
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/jarvis/venv/bin/python -m jarvis.bridge
+Restart=on-failure
+RestartSec=5
+
+# ---- Privacy: this account can reach the internet but cannot open any ----
+# ---- audio device. It only ever sees text from the voice service.     ----
+PrivateDevices=yes
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# ---- General hardening ----
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
